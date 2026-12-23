@@ -129,8 +129,8 @@ void flash_attention_kernel(
   int head_size,
   float softmax_scale
 ) {
-float max_score = -std::numeric_limits<float>::infinity();
 for (int h = 0; h < num_heads; ++h) {
+    float max_score = -std::numeric_limits<float>::infinity();
     size_t offset = h * head_size;
     const float* Q_h = row_base + offset;
     const float* K_h = Q_h + out_row_stride;
@@ -213,10 +213,11 @@ for (int h = 0; h < num_heads; ++h) {
     } while (remaining != 0);
 
     remaining = seq_len;
-    vl = __riscv_vsetvlmax_e32m4();
+    const size_t vlmax = __riscv_vsetvlmax_e32m4();
+    vl = vlmax;
     float sum_exp = 0.0f;
     scores_ptr = scores.data();
-    vfloat32m4_t vsum = __riscv_vfmv_v_f_f32m4(0.0f, vl);
+    vfloat32m4_t vsum = __riscv_vfmv_v_f_f32m4(0.0f, vlmax);
     do {
       if UNLIKELY(remaining < vl){
         vl = __riscv_vsetvl_e32m4(remaining);
@@ -230,7 +231,7 @@ for (int h = 0; h < num_heads; ++h) {
       remaining -= vl;
     } while (remaining != 0);
     vfloat32m1_t v0 = __riscv_vfmv_s_f_f32m1(0.0f, 1);
-    sum_exp = __riscv_vfmv_f_s_f32m1_f32(__riscv_vfredusum_vs_f32m4_f32m1(vsum, v0, vl));
+    sum_exp = __riscv_vfmv_f_s_f32m1_f32(__riscv_vfredusum_vs_f32m4_f32m1(vsum, v0, vlmax));
 
     remaining = seq_len;
     vl = __riscv_vsetvlmax_e32m8();
@@ -257,13 +258,18 @@ for (int h = 0; h < num_heads; ++h) {
       }
       vfloat32m8_t vacc = __riscv_vfmv_v_f_f32m8(0, vl);
       const float* V_h_s_ptr = V_h_s;
-      for (int s = 0; s < seq_len; s += 2) {
+      int s = 0;
+      for (; s + 1 < seq_len; s += 2) {
         vfloat32m8_t vec = __riscv_vle32_v_f32m8(V_h_s_ptr, vl);
         vacc = __riscv_vfmacc_vf_f32m8(vacc, scores[s], vec, vl);
         V_h_s_ptr += qkv_row_stride;
         vec = __riscv_vle32_v_f32m8(V_h_s_ptr, vl);
         vacc = __riscv_vfmacc_vf_f32m8(vacc, scores[s + 1], vec, vl);
         V_h_s_ptr += qkv_row_stride;
+      }
+      if (s < seq_len) {
+        vfloat32m8_t vec = __riscv_vle32_v_f32m8(V_h_s_ptr, vl);
+        vacc = __riscv_vfmacc_vf_f32m8(vacc, scores[s], vec, vl);
       }
       __riscv_vse32_v_f32m8(out_h + cur, vacc, vl);
       cur += vl;
